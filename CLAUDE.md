@@ -111,6 +111,11 @@ environment into the test runtime as bindings; nothing else reads `process.env`.
 
 - `origin` uses SSH. Pushing changes under `.github/workflows/` over HTTPS fails unless
   the token has the `workflow` scope.
-- `deploy.yml` runs on push to `main` and needs `CLOUDFLARE_API_TOKEN` and
-  `CLOUDFLARE_ACCOUNT_ID` repository secrets. Setting the repository variable
-  `RUN_LIVE_TESTS_BEFORE_DEPLOY=true` gates deploys on the live Google suite.
+- `deploy.yml` runs on push to `main`. Its deploy job uses the `production`
+  environment (deployments limited to `main`), which holds the
+  `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. Setting the
+  repository variable `RUN_LIVE_TESTS_BEFORE_DEPLOY=true` gates deploys on the
+  live Google suite.
+- `main` is protected by the `protect-main` ruleset: changes only through a PR,
+  the "Typecheck and unit tests" check must pass, no force-push, no bypass.
+  Merged branches are deleted automatically.

@@ -2,7 +2,9 @@ name: Deploy
 
 # Deploys the Worker to Cloudflare on every push to main (and on demand).
 #
-# Required repository secrets:
+# The deploy job runs in the `production` environment, which only `main` may
+# use, so a manual run from any other branch cannot reach its secrets.
+# Required `production` environment secrets:
 #   CLOUDFLARE_API_TOKEN    API token with "Workers Scripts: Edit" permission.
 #   CLOUDFLARE_ACCOUNT_ID   Your Cloudflare account ID.
 #
@@ -64,6 +66,7 @@ jobs:
   deploy:
     name: Deploy to Cloudflare Workers
     runs-on: ubuntu-latest
+    environment: production
     needs: [unit, live-google-integration]
     if: always() && needs.unit.result == 'success' && (needs.live-google-integration.result == 'success' || needs.live-google-integration.result == 'skipped')
     steps:
