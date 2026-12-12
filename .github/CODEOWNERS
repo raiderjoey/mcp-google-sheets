@@ -1,0 +1,5 @@
+# Every change needs the owner's review (protect-main requires Code Owners
+# review). The second line is redundant today; it keeps .github/ owner-only
+# if the catch-all is ever narrowed.
+* @raiderjoey
+/.github/ @raiderjoey
