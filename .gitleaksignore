@@ -1,0 +1,6 @@
+# gitleaks false positives (test fixtures and upstream README examples),
+# reviewed 2026-12-11 (github-setup step 4). One fingerprint per line:
+# <commit>:<file>:<rule>:<line>. Never add a real secret here: rotate it.
+c71fc4a0e24f97e229d61c28e0f53207760750b4:test/auth.test.ts:private-key:6
+760fcc3ddbeb495927865205c96ab689f381f577:README.md:generic-api-key:221
+760fcc3ddbeb495927865205c96ab689f381f577:README.md:generic-api-key:328
