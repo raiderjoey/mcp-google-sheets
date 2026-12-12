@@ -111,11 +111,15 @@ environment into the test runtime as bindings; nothing else reads `process.env`.
 
 - `origin` uses SSH. Pushing changes under `.github/workflows/` over HTTPS fails unless
   the token has the `workflow` scope.
-- `deploy.yml` runs on push to `main`. Its deploy job uses the `production`
-  environment (deployments limited to `main`), which holds the
-  `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. Setting the
-  repository variable `RUN_LIVE_TESTS_BEFORE_DEPLOY=true` gates deploys on the
-  live Google suite.
+- `deploy.yml` runs only on push to `main` (no manual trigger). Its deploy job
+  uses the `production` environment (deployments limited to `main`), which
+  holds the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. It
+  deploys only if its commit is still the head of `main`, so re-running an old
+  run skips the deploy. Roll back with a revert PR or Cloudflare's versions.
+- Workflows pin actions to commit SHAs (version in a comment), set
+  `permissions: contents: read`, and never put `${{ }}` inside `run:`.
+  Workflow files are the owner's to commit (decision D5 in
+  `~/Development/github/decisions.md`).
 - `main` is protected by the `protect-main` ruleset: changes only through a PR,
   the "Typecheck and unit tests" check must pass, no force-push, no bypass.
   Merged branches are deleted automatically.

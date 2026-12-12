@@ -3,6 +3,9 @@ name: Google Integration Tests
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   google-integration:
     name: Live Google integration tests
@@ -17,9 +20,11 @@ jobs:
       GOOGLE_TEST_COPY_TARGET_ID: ${{ secrets.GOOGLE_TEST_COPY_TARGET_ID }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
