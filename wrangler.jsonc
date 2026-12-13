@@ -17,6 +17,7 @@
 	//   GOOGLE_OAUTH_CLIENT_ID       Google OAuth client (Web application) used to sign the owner in at /authorize.
 	//   GOOGLE_OAUTH_CLIENT_SECRET   Its client secret.
 	//   ALLOWED_EMAIL                The only Google account allowed to finish /authorize.
+	//   ALLOW_CLIENT_REGISTRATION    Set to "true" only while connecting a new OAuth client, then delete it (see README).
 	//
 	// Optional vars:
 	//   DRIVE_FOLDER_ID              Default Drive folder for list/create operations.

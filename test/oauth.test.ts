@@ -24,6 +24,7 @@ beforeAll(async () => {
     GOOGLE_OAUTH_CLIENT_ID: "google-client-id.apps.googleusercontent.com",
     GOOGLE_OAUTH_CLIENT_SECRET: "google-client-secret",
     ALLOWED_EMAIL: OWNER,
+    ALLOW_CLIENT_REGISTRATION: "true",
   };
 });
 
@@ -96,14 +97,34 @@ class Jar {
   }
 }
 
-async function register(redirectUris: string[]) {
+async function register(redirectUris: string[], env: Env = baseEnv) {
   return run(
     new Request(`${ORIGIN}/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_name: "Claude", redirect_uris: redirectUris, token_endpoint_auth_method: "none" }),
     }),
+    env,
   );
+}
+
+/** `env` with a KV that records the key of every write. */
+function recordingKv(env: Env): { env: Env; writes: string[] } {
+  const writes: string[] = [];
+  const kv = env.OAUTH_KV!;
+  const recorder = new Proxy(kv, {
+    get(target, property) {
+      if (property === "put") {
+        return (key: string, ...rest: unknown[]) => {
+          writes.push(key);
+          return (target.put as (...args: unknown[]) => Promise<void>).call(target, key, ...rest);
+        };
+      }
+      const value = Reflect.get(target, property) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { env: { ...env, OAUTH_KV: recorder }, writes };
 }
 
 async function pkce() {
@@ -214,6 +235,106 @@ describe("dynamic client registration", () => {
     const response = await register([CLAUDE_CALLBACK, "https://evil.example/callback"]);
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: "invalid_redirect_uri" });
+  });
+});
+
+describe("client registration closed (the default)", () => {
+  const closed = (): Env => ({ ...baseEnv, ALLOW_CLIENT_REGISTRATION: undefined });
+
+  it.each([undefined, "", "false", "1", "yes"])("refuses /register without writing to KV when the setting is %j", async (value) => {
+    const { env, writes } = recordingKv({ ...baseEnv, ALLOW_CLIENT_REGISTRATION: value });
+    const response = await register([CLAUDE_CALLBACK], env);
+    expect(response.status).toBe(404);
+    expect(writes).toEqual([]);
+  });
+
+  it.each(["true", "TRUE", " true\n"])("opens /register when the setting is %j", async (value) => {
+    const { env, writes } = recordingKv({ ...baseEnv, ALLOW_CLIENT_REGISTRATION: value });
+    expect((await register([CLAUDE_CALLBACK], env)).status).toBe(201);
+    expect(writes).toHaveLength(1);
+  });
+
+  it("does not advertise a registration endpoint", async () => {
+    const response = await run(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`), closed());
+    expect(response.status).toBe(200);
+    expect(await response.json()).not.toHaveProperty("registration_endpoint");
+  });
+
+  it("writes nothing for an /authorize request from an unknown client", async () => {
+    const { env, writes } = recordingKv(closed());
+    const { challenge } = await pkce();
+    const response = await run(new Request(authorizeUrl("made-up-client", CLAUDE_CALLBACK, challenge)), env);
+    expect(response.status).toBe(400);
+    expect(writes).toEqual([]);
+  });
+
+  it("keeps serving a client that registered earlier: authorize, token, refresh and /mcp", async () => {
+    const client = (await (await register([CLAUDE_CALLBACK])).json()) as { client_id: string };
+    const openEnv = baseEnv;
+    baseEnv = closed();
+    try {
+      const { verifier, challenge } = await pkce();
+      const { callback } = await authorizeAs({ email: OWNER }, client.client_id, challenge);
+      const code = new URL(callback.headers.get("location")!).searchParams.get("code")!;
+      const token = async (params: Record<string, string>) => {
+        const response = await run(
+          new Request(`${ORIGIN}/token`, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ client_id: client.client_id, ...params }).toString(),
+          }),
+        );
+        expect(response.status).toBe(200);
+        return (await response.json()) as { access_token: string; refresh_token: string };
+      };
+      const first = await token({ grant_type: "authorization_code", code, redirect_uri: CLAUDE_CALLBACK, code_verifier: verifier });
+      const second = await token({ grant_type: "refresh_token", refresh_token: first.refresh_token });
+      const response = await run(rpcRequest("initialize", initializeParams(), { token: second.access_token }));
+      expect(response.status).toBe(200);
+    } finally {
+      baseEnv = openEnv;
+    }
+  });
+});
+
+describe("OAuth request body cap", () => {
+  const CAP = 16 * 1024;
+  const send = (path: string, body: BodyInit, contentType = "application/x-www-form-urlencoded") =>
+    run(new Request(`${ORIGIN}${path}`, { method: "POST", headers: { "content-type": contentType }, body }));
+
+  it.each(["/token", "/authorize", "/register", "/callback", "/unknown"])("answers 413 for an oversized body on %s", async (path) => {
+    const response = await send(path, "x".repeat(CAP + 1));
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({
+      error: "invalid_request",
+      error_description: `Request body must not exceed ${CAP} bytes`,
+    });
+  });
+
+  it("lets a body of exactly the cap through to the token endpoint", async () => {
+    const body = "grant_type=authorization_code&client_id=nobody&code=x&padding=";
+    const response = await send("/token", body.padEnd(CAP, "x"));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: "invalid_client" });
+  });
+
+  it("stops reading a streamed body sent without Content-Length", async () => {
+    const chunk = new TextEncoder().encode("x".repeat(4 * 1024));
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= 64) return controller.close();
+        sent += 1;
+        controller.enqueue(chunk);
+      },
+    });
+    expect((await send("/token", stream)).status).toBe(413);
+    expect(sent).toBeLessThanOrEqual(CAP / chunk.length + 2);
+  });
+
+  it("leaves the MCP endpoint on its own, larger cap", async () => {
+    const request = rpcRequest("initialize", { ...initializeParams(), padding: "x".repeat(CAP * 2) }, { token: STATIC_TOKEN });
+    expect((await run(request)).status).toBe(200);
   });
 });
 

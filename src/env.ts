@@ -11,6 +11,8 @@ export interface Env {
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
   /** The only Google account allowed to complete /authorize. */
   ALLOWED_EMAIL?: string;
+  /** "true" opens /register so a new OAuth client can be connected. Closed otherwise. */
+  ALLOW_CLIENT_REGISTRATION?: string;
   /** Service-account key JSON, raw or base64-encoded. */
   GOOGLE_SERVICE_ACCOUNT_JSON?: string;
   /** Alias kept for parity with the original server (base64 service-account JSON). */
@@ -45,6 +47,11 @@ function parseList(value: string | undefined): string[] {
 export function parseEnabledTools(value: string | undefined): Set<string> | null {
   const tools = new Set(parseList(value));
   return tools.size > 0 ? tools : null;
+}
+
+/** Registration is open only for an explicit "true"; anything else keeps it closed. */
+export function isClientRegistrationOpen(value: string | undefined): boolean {
+  return value?.trim().toLowerCase() === "true";
 }
 
 export function parseHostnames(value: string | undefined): string[] | undefined {
