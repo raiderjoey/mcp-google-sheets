@@ -35,6 +35,30 @@ export function isPrivateSegment(segment: string): boolean {
   return key.startsWith(PRIVATE_PREFIX);
 }
 
+/** Far above any real folder depth; only a parent loop gets this far. */
+const MAX_PARENT_LOOKUPS = 30;
+
+/**
+ * True when a Drive file, or any folder above it, is the private folder or a
+ * look-alike. For tools that take a raw Drive ID, which no path check covers.
+ * `file` needs `name` and `parents`. Throws when a folder cannot be looked up, so
+ * callers must treat an error as a refusal. Drive leaves out parents the service
+ * account cannot see, so the walk ends at the top folder shared with it.
+ */
+export async function isInPrivateFolder(google: GoogleClient, file: DriveFile): Promise<boolean> {
+  const queue = [file];
+  for (let lookups = 0; queue.length > 0; ) {
+    const current = queue.shift()!;
+    if (typeof current.name !== "string") throw new Error("Could not check which folder the file is in.");
+    if (isPrivateSegment(current.name)) return true;
+    for (const parent of current.parents ?? []) {
+      if (++lookups > MAX_PARENT_LOOKUPS) throw new Error("Could not check which folder the file is in.");
+      queue.push(await google.drive.filesGet(parent, { fields: "id, name, parents" }));
+    }
+  }
+  return false;
+}
+
 /** Split and validate a vault-relative note path. Throws with a readable message. */
 export function parseVaultPath(raw: string): VaultPath {
   const path = raw.trim().replace(/\\/g, "/").replace(/^\/+/, "");

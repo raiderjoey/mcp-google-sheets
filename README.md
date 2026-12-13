@@ -285,7 +285,7 @@ _Refer to the [ID Reference Guide](#-id-reference-guide) for more information ab
     *   _Returns:_ Each query with `data` or `error`.
 *   **`get_multiple_spreadsheet_summary`**: Titles, sheet names, headers, and first rows of several spreadsheets.
     *   `spreadsheet_ids` (array of strings), `rows_to_fetch` (optional integer, default `5`).
-*   **`share_spreadsheet`**: Shares a spreadsheet with users.
+*   **`share_spreadsheet`**: Shares a spreadsheet with users. Refuses folders, notes and other files that are not Google spreadsheets, and anything in a `90_Private` folder.
     *   `spreadsheet_id`, `recipients` (array of `{email_address, role}` where role is `reader`, `commenter`, or `writer`), `send_notification` (optional boolean, default `true`).
     *   _Returns:_ `{successes, failures}`
 *   **`list_folders`**: Lists folders in a Drive folder.

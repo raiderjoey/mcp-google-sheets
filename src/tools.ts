@@ -8,7 +8,7 @@ import { z } from "zod";
 import { columnIndexToLetter, parseA1Notation, splitChartSourceRanges, type GridRange } from "./a1";
 import { errorMessage } from "./google/auth";
 import type { DriveFile, GoogleClient, SpreadsheetMetadata } from "./google/client";
-import { appendMarkdown, editMarkdown, parseVaultPath, resolveVaultPath, unifiedDiff } from "./vault";
+import { appendMarkdown, editMarkdown, isInPrivateFolder, parseVaultPath, resolveVaultPath, unifiedDiff } from "./vault";
 
 export interface ToolDeps {
   google: GoogleClient;
@@ -652,6 +652,21 @@ export const searchSpreadsheets = defineTool({
 
 const SHARE_ROLES = ["reader", "commenter", "writer"];
 
+/**
+ * Why this ID must not be shared, or undefined when it may be. Drive accepts any
+ * file or folder ID here, so without this check the tool could share the whole vault.
+ */
+async function shareRefusal(google: GoogleClient, fileId: string): Promise<string | undefined> {
+  try {
+    const file = await google.drive.filesGet(fileId, { fields: "id, name, mimeType, parents" });
+    if (file.mimeType !== SPREADSHEET_MIME) return "Not shared: this ID is not a Google spreadsheet.";
+    if (await isInPrivateFolder(google, file)) return "Not shared: this file is in the private folder (90_Private).";
+    return undefined;
+  } catch (error) {
+    return `Failed to share: ${errorMessage(error)}`;
+  }
+}
+
 export const shareSpreadsheet = defineTool({
   name: "share_spreadsheet",
   title: "Share Spreadsheet",
@@ -668,6 +683,7 @@ export const shareSpreadsheet = defineTool({
   async handler({ google }, { spreadsheet_id, recipients, send_notification }) {
     const successes: Array<Record<string, unknown>> = [];
     const failures: Array<Record<string, unknown>> = [];
+    const refusal = await shareRefusal(google, spreadsheet_id);
     for (const recipient of recipients) {
       const emailAddress = recipient.email_address;
       const role = recipient.role ?? "writer";
@@ -680,6 +696,10 @@ export const shareSpreadsheet = defineTool({
           email_address: emailAddress,
           error: `Invalid role '${role}'. Must be 'reader', 'commenter', or 'writer'.`,
         });
+        continue;
+      }
+      if (refusal) {
+        failures.push({ email_address: emailAddress, error: refusal });
         continue;
       }
       try {

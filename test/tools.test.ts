@@ -27,7 +27,12 @@ import {
   type ToolDefinition,
   type ToolDeps,
 } from "../src/tools";
-import { errorResponse, FakeGoogle } from "./helpers/fake-google";
+import { errorResponse, FakeGoogle, FOLDER_MIME } from "./helpers/fake-google";
+
+const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
+
+/** The Drive calls that actually grant access. */
+const shareCalls = (google: FakeGoogle) => google.calls.filter((call) => call.path.endsWith("/permissions"));
 
 /** Run a tool the way the MCP layer does: validate/apply defaults, then call the handler. */
 function invoke(tool: ToolDefinition, deps: ToolDeps, args: Record<string, unknown>) {
@@ -480,6 +485,7 @@ describe("drive tools", () => {
 
   it("share_spreadsheet validates recipients and reports API failures", async () => {
     const { google, deps } = setup();
+    google.addDriveFile({ id: "id", name: "Budget", mimeType: SHEET_MIME, parents: [] });
     google.override = (call) =>
       call.body?.emailAddress === "denied@example.com" ? errorResponse(403, "Permission denied") : undefined;
 
@@ -502,9 +508,108 @@ describe("drive tools", () => {
         { email_address: "bad@example.com", error: "Invalid role 'owner'. Must be 'reader', 'commenter', or 'writer'." },
       ],
     });
-    const okCall = google.calls[0];
+    const okCall = shareCalls(google)[0];
     expect(okCall.path).toBe("/drive/v3/files/id/permissions");
     expect(okCall.query).toEqual({ sendNotificationEmail: "false", fields: "id" });
     expect(okCall.body).toEqual({ type: "user", role: "reader", emailAddress: "ok@example.com" });
+  });
+
+  describe("share_spreadsheet only shares spreadsheets outside the private folder", () => {
+    function vault() {
+      const { google, deps } = setup();
+      google.addDriveFile({ id: "vault", name: "Vault", mimeType: FOLDER_MIME, parents: [] });
+      google.addDriveFile({ id: "projects", name: "01_Projects", mimeType: FOLDER_MIME, parents: ["vault"] });
+      google.addDriveFile({ id: "private", name: "90_Private", mimeType: FOLDER_MIME, parents: ["vault"] });
+      google.addDriveFile({ id: "health", name: "Health", mimeType: FOLDER_MIME, parents: ["private"] });
+      google.addDriveFile({ id: "note", name: "Plan.md", mimeType: "text/markdown", parents: ["projects"] });
+      google.addDriveFile({ id: "sheet", name: "Tracker", mimeType: SHEET_MIME, parents: ["projects"] });
+      google.addDriveFile({ id: "secret-sheet", name: "Salary", mimeType: SHEET_MIME, parents: ["private"] });
+      google.addDriveFile({ id: "nested-sheet", name: "Results", mimeType: SHEET_MIME, parents: ["health"] });
+      return { google, deps };
+    }
+
+    const share = (deps: ToolDeps, id: string) =>
+      invoke(shareSpreadsheet, deps, {
+        spreadsheet_id: id,
+        recipients: [
+          { email_address: "a@example.com", role: "reader" },
+          { email_address: "b@example.com", role: "writer" },
+        ],
+      }) as Promise<{ successes: unknown[]; failures: Array<{ email_address: string; error: string }> }>;
+
+    it("shares a spreadsheet in an ordinary folder, checking it once", async () => {
+      const { google, deps } = vault();
+      const result = await share(deps, "sheet");
+      expect(result.failures).toEqual([]);
+      expect(result.successes).toHaveLength(2);
+      expect(google.calls.filter((call) => call.method === "GET").map((call) => call.path)).toEqual([
+        "/drive/v3/files/sheet",
+        "/drive/v3/files/projects",
+        "/drive/v3/files/vault",
+      ]);
+    });
+
+    it.each([
+      ["the vault folder", "vault"],
+      ["the private folder", "private"],
+      ["a note", "note"],
+    ])("refuses %s", async (_label, id) => {
+      const { google, deps } = vault();
+      const result = await share(deps, id);
+      expect(result.successes).toEqual([]);
+      expect(result.failures.map((failure) => failure.email_address)).toEqual(["a@example.com", "b@example.com"]);
+      for (const failure of result.failures) expect(failure.error).toMatch(/not a Google spreadsheet/);
+      expect(shareCalls(google)).toEqual([]);
+    });
+
+    it.each([
+      ["directly in", "secret-sheet", "Salary"],
+      ["nested under", "nested-sheet", "Results"],
+    ])("refuses a spreadsheet %s 90_Private without naming it", async (_label, id, name) => {
+      const { google, deps } = vault();
+      const result = await share(deps, id);
+      expect(result.successes).toEqual([]);
+      expect(result.failures).toHaveLength(2);
+      expect(result.failures[0].error).toMatch(/private folder/);
+      expect(JSON.stringify(result)).not.toContain(name);
+      expect(shareCalls(google)).toEqual([]);
+    });
+
+    it("checks every parent when Drive reports more than one", async () => {
+      const { google, deps } = vault();
+      google.addDriveFile({ id: "two-homes", name: "Shared", mimeType: SHEET_MIME, parents: ["projects", "private"] });
+      expect((await share(deps, "two-homes")).successes).toEqual([]);
+      expect(shareCalls(google)).toEqual([]);
+    });
+
+    it.each([
+      ["the file", "/drive/v3/files/sheet"],
+      ["a parent folder", "/drive/v3/files/projects"],
+    ])("shares nothing when the lookup of %s fails", async (_label, path) => {
+      const { google, deps } = vault();
+      google.override = (call) => (call.path === path ? errorResponse(404, "File not found") : undefined);
+      const result = await share(deps, "sheet");
+      expect(result.successes).toEqual([]);
+      expect(result.failures[0].error).toBe("Failed to share: File not found");
+      expect(shareCalls(google)).toEqual([]);
+    });
+
+    it("shares nothing when a parent comes back without a name", async () => {
+      const { google, deps } = vault();
+      google.override = (call) =>
+        call.path === "/drive/v3/files/projects" ? Response.json({ id: "projects" }) : undefined;
+      expect((await share(deps, "sheet")).successes).toEqual([]);
+      expect(shareCalls(google)).toEqual([]);
+    });
+
+    it("gives up on a parent loop instead of sharing", async () => {
+      const { google, deps } = vault();
+      google.addDriveFile({ id: "x", name: "X", mimeType: FOLDER_MIME, parents: ["y"] });
+      google.addDriveFile({ id: "y", name: "Y", mimeType: FOLDER_MIME, parents: ["x"] });
+      google.addDriveFile({ id: "looped", name: "Looped", mimeType: SHEET_MIME, parents: ["x"] });
+      expect((await share(deps, "looped")).successes).toEqual([]);
+      expect(shareCalls(google)).toEqual([]);
+      expect(google.calls.length).toBeLessThan(50);
+    });
   });
 });
