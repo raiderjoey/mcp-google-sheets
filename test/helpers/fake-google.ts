@@ -190,6 +190,9 @@ export class FakeGoogle {
       if (path.endsWith("/permissions")) return this.permissionResult;
       if (method === "POST") return this.createFileResult;
       if (method === "DELETE") return {};
+      // Any ID that is not in driveFiles is an ordinary spreadsheet shared on its own.
+      const single = /^\/drive\/v3\/files\/([^/]+)$/.exec(path);
+      if (single) return { id: single[1], name: "Book", mimeType: "application/vnd.google-apps.spreadsheet" };
       return this.listFilesResult;
     }
     throw new Error(`FakeGoogle has no route for ${method} ${path}`);

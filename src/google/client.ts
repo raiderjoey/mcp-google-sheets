@@ -2,6 +2,7 @@
  * Minimal typed client for the Sheets v4 and Drive v3 REST endpoints the
  * tools need. Uses fetch directly so it runs inside Cloudflare Workers.
  */
+import { isInPrivateFolder } from "../vault";
 import type { FetchLike } from "./auth";
 
 const SHEETS_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -88,7 +89,31 @@ function extractErrorMessage(data: unknown, status: number): string {
 }
 
 export class GoogleClient {
+  /** Name, type and parents by file ID. A client lives for one MCP request, so this never goes stale. */
+  private readonly locations = new Map<string, Promise<DriveFile>>();
+
   constructor(private readonly options: GoogleClientOptions) {}
+
+  /** Look up what a Drive ID is and which folders hold it, once per client. */
+  locate(fileId: string): Promise<DriveFile> {
+    const known = this.locations.get(fileId);
+    if (known) return known;
+    const lookup = this.drive.filesGet(fileId, { fields: "id, name, mimeType, parents", supportsAllDrives: true });
+    this.locations.set(fileId, lookup);
+    // Share a lookup that is in flight, but do not remember a failure.
+    lookup.catch(() => this.locations.delete(fileId));
+    return lookup;
+  }
+
+  /**
+   * Every `sheets` method calls this first, because the tools take raw spreadsheet
+   * IDs that no path check covers. A failed lookup refuses the call.
+   */
+  private async refusePrivate(spreadsheetId: string): Promise<void> {
+    if (await isInPrivateFolder(this, await this.locate(spreadsheetId))) {
+      throw new Error("This spreadsheet is in the private folder (90_Private), which this server does not read or write.");
+    }
+  }
 
   /**
    * Send a request. `body` is sent as JSON; `rawBody` is sent as-is with its own
@@ -147,52 +172,65 @@ export class GoogleClient {
   }
 
   readonly sheets = {
-    get: (
+    get: async (
       spreadsheetId: string,
       options: { ranges?: string[]; includeGridData?: boolean; fields?: string } = {},
-    ) =>
-      this.request<SpreadsheetMetadata>("GET", `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}`, {
+    ) => {
+      await this.refusePrivate(spreadsheetId);
+      return this.request<SpreadsheetMetadata>("GET", `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}`, {
         query: {
           ranges: options.ranges,
           includeGridData: options.includeGridData,
           fields: options.fields,
         },
-      }),
+      });
+    },
 
-    valuesGet: (spreadsheetId: string, range: string, options: { valueRenderOption?: string } = {}) =>
-      this.request<ValueRange>(
+    valuesGet: async (spreadsheetId: string, range: string, options: { valueRenderOption?: string } = {}) => {
+      await this.refusePrivate(spreadsheetId);
+      return this.request<ValueRange>(
         "GET",
         `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
         { query: { valueRenderOption: options.valueRenderOption } },
-      ),
+      );
+    },
 
-    valuesUpdate: (spreadsheetId: string, range: string, values: CellValue[][], valueInputOption = "USER_ENTERED") =>
-      this.request<Record<string, unknown>>(
+    valuesUpdate: async (spreadsheetId: string, range: string, values: CellValue[][], valueInputOption = "USER_ENTERED") => {
+      await this.refusePrivate(spreadsheetId);
+      return this.request<Record<string, unknown>>(
         "PUT",
         `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
         { query: { valueInputOption }, body: { values } },
-      ),
+      );
+    },
 
-    valuesBatchUpdate: (spreadsheetId: string, body: { valueInputOption: string; data: ValueRange[] }) =>
-      this.request<Record<string, unknown>>(
+    valuesBatchUpdate: async (spreadsheetId: string, body: { valueInputOption: string; data: ValueRange[] }) => {
+      await this.refusePrivate(spreadsheetId);
+      return this.request<Record<string, unknown>>(
         "POST",
         `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
         { body },
-      ),
+      );
+    },
 
-    batchUpdate: (spreadsheetId: string, requests: Array<Record<string, unknown>>) =>
-      this.request<BatchUpdateResponse>(
+    batchUpdate: async (spreadsheetId: string, requests: Array<Record<string, unknown>>) => {
+      await this.refusePrivate(spreadsheetId);
+      return this.request<BatchUpdateResponse>(
         "POST",
         `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
         { body: { requests } },
-      ),
+      );
+    },
 
-    copyTo: (spreadsheetId: string, sheetId: number, destinationSpreadsheetId: string) =>
-      this.request<SheetProperties>(
+    copyTo: async (spreadsheetId: string, sheetId: number, destinationSpreadsheetId: string) => {
+      await this.refusePrivate(spreadsheetId);
+      await this.refusePrivate(destinationSpreadsheetId);
+      return this.request<SheetProperties>(
         "POST",
         `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/sheets/${sheetId}:copyTo`,
         { body: { destinationSpreadsheetId } },
-      ),
+      );
+    },
   };
 
   readonly drive = {
@@ -202,9 +240,9 @@ export class GoogleClient {
         body,
       }),
 
-    filesGet: (fileId: string, options: { fields?: string } = {}) =>
+    filesGet: (fileId: string, options: { fields?: string; supportsAllDrives?: boolean } = {}) =>
       this.request<DriveFile>("GET", `${DRIVE_BASE}/files/${encodeURIComponent(fileId)}`, {
-        query: { fields: options.fields },
+        query: { fields: options.fields, supportsAllDrives: options.supportsAllDrives },
       }),
 
     /** Download a non-Google file's bytes as text. */
