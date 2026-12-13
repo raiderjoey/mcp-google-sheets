@@ -129,7 +129,7 @@ Secrets are set with `npx wrangler secret put <NAME>`. Plain variables can go un
 | `GOOGLE_OAUTH_CLIENT_ID` | for OAuth | Google OAuth client (Web application) used to sign the owner in at `/authorize`. |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | for OAuth | Its client secret. |
 | `ALLOWED_EMAIL` | for OAuth | The only Google account allowed to authorize an OAuth client. Set it as a secret so it stays out of the repo. `/authorize` answers `503` if any of these three is unset. |
-| `ALLOW_CLIENT_REGISTRATION` | to connect an OAuth client | `true` opens `/register` so a new OAuth client can be added. Anything else keeps it closed. Set it only while connecting a client; see [Connecting MCP clients](#-connecting-mcp-clients). |
+| `ALLOW_CLIENT_REGISTRATION` | to connect an OAuth client | `true` opens `/register` so a new OAuth client can be added. Anything else keeps it closed. Set it only while connecting a client; see [Adding a new OAuth client](#adding-a-new-oauth-client). |
 | `OAUTH_KV` | yes | KV namespace binding (in `wrangler.jsonc`) holding OAuth clients, grants and tokens. Create it with `npx wrangler kv namespace create OAUTH_KV`. Every route except the health check answers `503` without it. |
 | `DRIVE_FOLDER_ID` | no | Default folder for `list_spreadsheets` and `create_spreadsheet`. |
 | `VAULT_FOLDER_ID` | no | Drive folder holding the Obsidian vault, for `vault_find`, `vault_read`, `vault_append` and `vault_edit`. Share it with the service account as editor. |
@@ -147,22 +147,33 @@ Secrets are set with `npx wrangler secret put <NAME>`. Plain variables can go un
 
 Replace `https://mcp-google-sheets.example.workers.dev` with your Worker URL and `<token>` with your `MCP_AUTH_TOKEN`.
 
-**claude.ai custom connector** (also covers Claude Desktop, mobile, and cloud routines). This uses OAuth, so no token is pasted anywhere. New clients can register only while registration is open, so open it first:
+### Adding a new OAuth client
 
-```bash
-npx wrangler secret put ALLOW_CLIENT_REGISTRATION      # enter: true
-```
+New OAuth clients can register only while registration is open. It is closed by default, because an open `/register` lets anyone use up the daily KV write quota. This applies to claude.ai connectors and to Claude Code without a token. Clients that send `MCP_AUTH_TOKEN` do not need it.
 
-1.  In claude.ai, open **Settings → Connectors → Add custom connector**.
-2.  Name it (for example `google-sheets`) and enter the URL `https://mcp-google-sheets.example.workers.dev/mcp`. Leave the advanced OAuth client fields empty; claude.ai registers itself.
-3.  Click **Connect**. You'll see this server's consent page naming the client and `claude.ai` as the destination; click **Allow**, then sign in with Google as `ALLOWED_EMAIL`. Any other account is refused.
-4.  Close registration again. The connected client keeps working, and its registration renews itself while it is in use:
+1.  Open registration, and enter `true` when asked for the value:
+
+    ```bash
+    npx wrangler secret put ALLOW_CLIENT_REGISTRATION
+    ```
+
+2.  Connect the client and finish the sign-in, as described below.
+3.  Close registration again:
 
     ```bash
     npx wrangler secret delete ALLOW_CLIENT_REGISTRATION
     ```
 
-If a connector later fails to reconnect with a registration error, open registration, reconnect, and close it again.
+Both commands take effect without a deploy. Connected clients keep working while registration is closed, and their registration renews itself while they are in use. If a connector later fails to reconnect with a registration error, repeat these steps.
+
+### Client setup
+
+**claude.ai custom connector** (also covers Claude Desktop, mobile, and cloud routines). This uses OAuth, so no token is pasted anywhere. [Open registration](#adding-a-new-oauth-client) first.
+
+1.  In claude.ai, open **Settings → Connectors → Add custom connector**.
+2.  Name it (for example `google-sheets`) and enter the URL `https://mcp-google-sheets.example.workers.dev/mcp`. Leave the advanced OAuth client fields empty; claude.ai registers itself.
+3.  Click **Connect**. You'll see this server's consent page naming the client and `claude.ai` as the destination; click **Allow**, then sign in with Google as `ALLOWED_EMAIL`. Any other account is refused.
+4.  Close registration again.
 
 **Claude Code**
 
@@ -203,7 +214,7 @@ claude mcp add --transport http google-sheets https://mcp-google-sheets.example.
 }
 ```
 
-Claude Code can also connect without a token, using OAuth with a loopback redirect: run `claude mcp add --transport http google-sheets <url>/mcp` without `--header`, then `/mcp` to sign in. Registration must be open for the first sign-in, as above.
+Claude Code can also connect without a token, using OAuth with a loopback redirect: run `claude mcp add --transport http google-sheets <url>/mcp` without `--header`, then `/mcp` to sign in. [Registration must be open](#adding-a-new-oauth-client) for the first sign-in.
 
 ---
 
