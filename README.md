@@ -228,6 +228,8 @@ _Refer to the [ID Reference Guide](#-id-reference-guide) for more information ab
 
 *(Input parameters are strings unless otherwise specified.)*
 
+Tools that take a spreadsheet ID, and the `spreadsheet://` resource, refuse spreadsheets inside a `90_Private` folder at any depth. Each call first looks up the file and the folders above it, and fails if that lookup fails. `list_spreadsheets`, `list_folders` and `search_spreadsheets` can still show names and IDs from that folder; to prevent that, do not share it with the service account.
+
 *   **`list_spreadsheets`**: Lists spreadsheets in a Drive folder.
     *   `folder_id` (optional): Folder ID to search in. If omitted, uses `DRIVE_FOLDER_ID` or lists everything the service account can access.
     *   _Returns:_ `[{id, title}]`

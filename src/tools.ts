@@ -658,7 +658,7 @@ const SHARE_ROLES = ["reader", "commenter", "writer"];
  */
 async function shareRefusal(google: GoogleClient, fileId: string): Promise<string | undefined> {
   try {
-    const file = await google.drive.filesGet(fileId, { fields: "id, name, mimeType, parents" });
+    const file = await google.locate(fileId);
     if (file.mimeType !== SPREADSHEET_MIME) return "Not shared: this ID is not a Google spreadsheet.";
     if (await isInPrivateFolder(google, file)) return "Not shared: this file is in the private folder (90_Private).";
     return undefined;

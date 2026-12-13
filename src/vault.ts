@@ -53,7 +53,7 @@ export async function isInPrivateFolder(google: GoogleClient, file: DriveFile): 
     if (isPrivateSegment(current.name)) return true;
     for (const parent of current.parents ?? []) {
       if (++lookups > MAX_PARENT_LOOKUPS) throw new Error("Could not check which folder the file is in.");
-      queue.push(await google.drive.filesGet(parent, { fields: "id, name, parents" }));
+      queue.push(await google.locate(parent));
     }
   }
   return false;

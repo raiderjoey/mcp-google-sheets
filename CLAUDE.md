@@ -66,6 +66,9 @@ Request flow, one Worker request at a time:
    bad chart type, empty requests) and only throw for transport or API failures.
 4. `src/google/client.ts` is a thin typed `fetch` wrapper over the Sheets v4 and Drive v3
    REST endpoints; non-2xx responses throw `GoogleApiError` with Google's `error.message`.
+   Every `sheets` method first calls `refusePrivate`, which walks the file's Drive parents
+   and throws for anything under `90_Private`; a new `sheets` method must do the same.
+   `locate` remembers lookups for the life of the client (one MCP request).
 5. `src/google/auth.ts` mints service-account access tokens (RS256 JWT via WebCrypto,
    exchanged at `token_uri`) and caches them with a 60 s refresh skew, coalescing
    concurrent refreshes. `src/index.ts` keeps one provider per isolate keyed by the raw

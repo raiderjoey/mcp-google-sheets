@@ -315,7 +315,7 @@ describe("writing tools", () => {
     })) as any;
     expect(result.copy).toEqual(google.copyResult);
     expect(result.rename).toEqual(google.batchUpdateResult);
-    const [, copyCall, renameCall] = google.calls;
+    const [, copyCall, renameCall] = google.calls.filter((call) => call.path.startsWith("/v4/"));
     expect(copyCall.path).toBe("/v4/spreadsheets/src/sheets/123:copyTo");
     expect(copyCall.body).toEqual({ destinationSpreadsheetId: "dst" });
     expect(renameCall.path).toBe("/v4/spreadsheets/dst:batchUpdate");
@@ -611,5 +611,113 @@ describe("drive tools", () => {
       expect(shareCalls(google)).toEqual([]);
       expect(google.calls.length).toBeLessThan(50);
     });
+  });
+});
+
+describe("Sheets tools and the private folder", () => {
+  function vault() {
+    const { google, deps } = setup();
+    google.addDriveFile({ id: "vault", name: "Vault", mimeType: FOLDER_MIME, parents: [] });
+    google.addDriveFile({ id: "private", name: "90_Private", mimeType: FOLDER_MIME, parents: ["vault"] });
+    google.addDriveFile({ id: "health", name: "Health", mimeType: FOLDER_MIME, parents: ["private"] });
+    google.addDriveFile({ id: "projects", name: "01_Projects", mimeType: FOLDER_MIME, parents: ["vault"] });
+    google.addDriveFile({ id: "secret", name: "Salary", mimeType: SHEET_MIME, parents: ["health"] });
+    google.addDriveFile({ id: "open", name: "Tracker", mimeType: SHEET_MIME, parents: ["projects"] });
+    google.addDriveFile({ id: "open-2", name: "Budget", mimeType: SHEET_MIME, parents: ["projects"] });
+    return { google, deps };
+  }
+  const sheetsCalls = (google: FakeGoogle) => google.calls.filter((call) => call.path.startsWith("/v4/spreadsheets/"));
+
+  /** The tool's error text, whether it throws or returns the error. */
+  async function outcome(run: Promise<unknown>): Promise<string> {
+    try {
+      return JSON.stringify(await run);
+    } catch (error) {
+      return String(error);
+    }
+  }
+
+  const cases: Array<[string, ToolDefinition, Record<string, unknown>]> = [
+    ["get_sheet_data", getSheetData, { spreadsheet_id: "secret", sheet: "Sheet1" }],
+    ["get_sheet_data with grid data", getSheetData, { spreadsheet_id: "secret", sheet: "Sheet1", include_grid_data: true }],
+    ["get_sheet_formulas", getSheetFormulas, { spreadsheet_id: "secret", sheet: "Sheet1" }],
+    ["get_multiple_sheet_data", getMultipleSheetData, { queries: [{ spreadsheet_id: "secret", sheet: "Sheet1", range: "A1" }] }],
+    ["get_multiple_spreadsheet_summary", getMultipleSpreadsheetSummary, { spreadsheet_ids: ["secret"] }],
+    ["list_sheets", listSheets, { spreadsheet_id: "secret" }],
+    ["find_in_spreadsheet", findInSpreadsheet, { spreadsheet_id: "secret", query: "a" }],
+    ["update_cells", updateCells, { spreadsheet_id: "secret", sheet: "Sheet1", range: "A1", data: [["x"]] }],
+    ["batch_update_cells", batchUpdateCells, { spreadsheet_id: "secret", sheet: "Sheet1", ranges: { A1: [["x"]] } }],
+    ["add_rows", addRows, { spreadsheet_id: "secret", sheet: "Sheet1", count: 1 }],
+    ["add_columns", addColumns, { spreadsheet_id: "secret", sheet: "Sheet1", count: 1 }],
+    ["copy_sheet from it", copySheet, { src_spreadsheet: "secret", src_sheet: "Sheet1", dst_spreadsheet: "open", dst_sheet: "C" }],
+    ["rename_sheet", renameSheet, { spreadsheet: "secret", sheet: "Sheet1", new_name: "N" }],
+    ["create_sheet", createSheet, { spreadsheet_id: "secret", title: "T" }],
+    ["batch_update", batchUpdate, { spreadsheet_id: "secret", requests: [{ addSheet: {} }] }],
+    ["add_chart", addChart, { spreadsheet_id: "secret", sheet: "Sheet1", chart_type: "LINE", data_range: "A1:B2" }],
+  ];
+
+  it.each(cases)("%s refuses a spreadsheet under 90_Private", async (_name, tool, args) => {
+    const { google, deps } = vault();
+    const text = await outcome(invoke(tool, deps, args));
+    expect(text).toMatch(/private folder/);
+    expect(text).not.toContain("Salary");
+    expect(sheetsCalls(google)).toEqual([]);
+  });
+
+  it("copy_sheet refuses a destination under 90_Private before copying", async () => {
+    const { google, deps } = vault();
+    const text = await outcome(
+      invoke(copySheet, deps, { src_spreadsheet: "open", src_sheet: "Sheet1", dst_spreadsheet: "secret", dst_sheet: "C" }),
+    );
+    expect(text).toMatch(/private folder/);
+    expect(sheetsCalls(google).some((call) => call.method === "POST")).toBe(false);
+  });
+
+  it("the spreadsheet info resource refuses it too", async () => {
+    const { google, deps } = vault();
+    await expect(getSpreadsheetInfo(deps, "secret")).rejects.toThrow(/private folder/);
+    expect(sheetsCalls(google)).toEqual([]);
+  });
+
+  it("a batch still returns the spreadsheets that are allowed", async () => {
+    const { google, deps } = vault();
+    google.valuesByRange["Sheet1!A1"] = [["ok"]];
+    const result = (await invoke(getMultipleSheetData, deps, {
+      queries: [
+        { spreadsheet_id: "open", sheet: "Sheet1", range: "A1" },
+        { spreadsheet_id: "secret", sheet: "Sheet1", range: "A1" },
+      ],
+    })) as Array<{ data?: unknown; error?: string }>;
+    expect(result[0].data).toEqual([["ok"]]);
+    expect(result[1].error).toMatch(/private folder/);
+  });
+
+  it("looks each file and folder up once per request, also on shared drives", async () => {
+    const { google, deps } = vault();
+    await invoke(getMultipleSpreadsheetSummary, deps, { spreadsheet_ids: ["open", "open-2", "open"] });
+    const lookups = google.calls.filter((call) => call.path.startsWith("/drive/v3/files/"));
+    expect(lookups.map((call) => call.path).sort()).toEqual([
+      "/drive/v3/files/open",
+      "/drive/v3/files/open-2",
+      "/drive/v3/files/projects",
+      "/drive/v3/files/vault",
+    ]);
+    // Without this flag Drive answers 404 for spreadsheets on a shared drive.
+    for (const call of lookups) expect(call.query.supportsAllDrives).toBe("true");
+  });
+
+  it("does not touch the spreadsheet when its location cannot be checked", async () => {
+    const { google, deps } = vault();
+    google.override = (call) => (call.path === "/drive/v3/files/projects" ? errorResponse(500, "Backend error") : undefined);
+    await expect(invoke(listSheets, deps, { spreadsheet_id: "open" })).rejects.toThrow("Backend error");
+    expect(sheetsCalls(google)).toEqual([]);
+  });
+
+  it("retries a failed lookup instead of remembering the failure", async () => {
+    const { google, deps } = vault();
+    google.override = (call) => (call.path === "/drive/v3/files/open" ? errorResponse(500, "Backend error") : undefined);
+    await expect(invoke(listSheets, deps, { spreadsheet_id: "open" })).rejects.toThrow("Backend error");
+    google.override = undefined;
+    expect(await invoke(listSheets, deps, { spreadsheet_id: "open" })).toEqual(["Sheet1", "Data"]);
   });
 });
