@@ -38,10 +38,12 @@ Request flow, one Worker request at a time:
 1. `src/index.ts` answers `/` and `/health` (no auth), returns 503 when the `OAUTH_KV`
    binding is missing, and hands everything else to an `OAuthProvider`
    (`@cloudflare/workers-oauth-provider` 1.x) built per request by `oauthOptions(env, url)`.
+   Bodies are capped first: 16 KiB on every path except `MCP_PATH`, which applies its own
+   1 MiB cap after the token check.
    It is built per request because the protected resource (`<request origin><MCP_PATH>`)
    must be an absolute URL and differs between workers.dev, custom domains and localhost.
-   The provider serves the `.well-known` metadata, `/register` (DCR, gated by
-   `checkClientRegistration`), `/token` and CORS preflights itself, validates OAuth access
+   The provider serves the `.well-known` metadata, `/register` (DCR, served only while
+   `ALLOW_CLIENT_REGISTRATION` is `true`, gated by `checkClientRegistration`), `/token` and CORS preflights itself, validates OAuth access
    tokens on `MCP_PATH`, and sends tokens it did not issue to `resolveStaticToken`, which
    compares against `MCP_AUTH_TOKEN` (SHA-256 then `timingSafeEqual`) and throws
    `ConfigurationError` (answered 503) when it is unset. The 401 challenge with
@@ -105,7 +107,8 @@ fails otherwise), and a bullet in the README tool list.
 ## Configuration
 
 Secrets (`wrangler secret put`): `GOOGLE_SERVICE_ACCOUNT_JSON` (alias `CREDENTIALS_CONFIG`),
-`MCP_AUTH_TOKEN`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `ALLOWED_EMAIL`.
+`MCP_AUTH_TOKEN`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `ALLOWED_EMAIL`,
+`ALLOW_CLIENT_REGISTRATION` (normally unset).
 KV binding: `OAUTH_KV` (id in `wrangler.jsonc`). Vars: `DRIVE_FOLDER_ID`, `VAULT_FOLDER_ID`, `ENABLED_TOOLS`, `MCP_PATH`,
 `MCP_ALLOWED_HOSTNAMES`. `vitest.config.ts` forwards the live-test variables from the host
 environment into the test runtime as bindings; nothing else reads `process.env`.

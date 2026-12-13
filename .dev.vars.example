@@ -9,6 +9,8 @@ GOOGLE_OAUTH_CLIENT_ID=your-client-id.apps.googleusercontent.com
 GOOGLE_OAUTH_CLIENT_SECRET=change-me
 # The only Google account allowed to authorize OAuth clients.
 ALLOWED_EMAIL=you@example.com
+# Lets new OAuth clients register. Leave it unset in production except while connecting one.
+ALLOW_CLIENT_REGISTRATION=true
 # Optional: default Drive folder ID for list/create operations.
 DRIVE_FOLDER_ID=
 # Optional: comma-separated allow-list of tool names.

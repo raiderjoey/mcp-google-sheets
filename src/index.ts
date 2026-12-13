@@ -4,7 +4,7 @@
  *   GET     /, /health                              health check (no auth)
  *   GET     /.well-known/oauth-authorization-server OAuth metadata (RFC 8414)
  *   GET     /.well-known/oauth-protected-resource   resource metadata (RFC 9728)
- *   POST    /register                               dynamic client registration
+ *   POST    /register                               dynamic client registration (off unless ALLOW_CLIENT_REGISTRATION)
  *   GET/POST /authorize, GET /callback              consent page + Google sign-in (src/oauth.ts)
  *   POST    /token                                  token endpoint
  *   OPTIONS /mcp                                    CORS preflight (no auth; carries no data)
@@ -12,7 +12,7 @@
  */
 import { OAuthProvider, type OAuthProviderOptions } from "@cloudflare/workers-oauth-provider";
 import { createMcpHandler } from "agents/mcp/server";
-import { parseEnabledTools, parseHostnames, type Env } from "./env";
+import { isClientRegistrationOpen, parseEnabledTools, parseHostnames, type Env } from "./env";
 import { errorMessage, parseServiceAccount, ServiceAccountTokenProvider, type FetchLike } from "./google/auth";
 import { GoogleClient } from "./google/client";
 import { checkClientRegistration, handleAuthorization, LOOPBACK_HOSTS } from "./oauth";
@@ -25,6 +25,13 @@ const DEFAULT_MCP_PATH = "/mcp";
  * cannot exhaust isolate memory (GHSA-f897-62hf-6gxq, GHSA-46jr-4wx8-v453).
  */
 const MAX_REQUEST_BODY_SIZE = 1024 * 1024;
+/**
+ * Largest body accepted on every other path (/token, /authorize, /register).
+ * These are read before any authentication, and the provider's /token handler
+ * does one lookup per form field, so the cap also bounds that work. Real
+ * requests are around 1 KB.
+ */
+const MAX_OAUTH_BODY_SIZE = 16 * 1024;
 
 /** Token providers are cached per isolate so access tokens are reused across requests. */
 const providerCache = new Map<string, ServiceAccountTokenProvider>();
@@ -112,12 +119,12 @@ async function readCapped(body: ReadableStream<Uint8Array>, declaredLength: stri
 }
 
 /**
- * Enforce MAX_REQUEST_BODY_SIZE. Returns the request to serve (re-wrapped
+ * Cap a request body at `limit` bytes. Returns the request to serve (re-wrapped
  * around the buffered body), or null when the body is too large.
  */
-async function capBody(request: Request): Promise<Request | null> {
+async function capBody(request: Request, limit: number): Promise<Request | null> {
   if (!request.body) return request;
-  const body = await readCapped(request.body, request.headers.get("content-length"), MAX_REQUEST_BODY_SIZE);
+  const body = await readCapped(request.body, request.headers.get("content-length"), limit);
   if (body === null) return null;
   // Framing headers are recomputed from the buffered body.
   const headers = new Headers(request.headers);
@@ -139,7 +146,7 @@ async function serveMcp(request: Request, env: Env, ctx: ExecutionContext, optio
       return json({ error: `Server is not configured: ${errorMessage(error)}` }, 503);
     }
   }
-  const capped = await capBody(request);
+  const capped = await capBody(request, MAX_REQUEST_BODY_SIZE);
   if (!capped) return json({ error: `Request body must not exceed ${MAX_REQUEST_BODY_SIZE} bytes` }, 413);
   const handler = createMcpHandler(() => createServerFromEnv(env, options), {
     route: mcpPath,
@@ -169,7 +176,10 @@ export function oauthOptions(env: Env, url: URL, options: RuntimeOptions): OAuth
     },
     authorizeEndpoint: "/authorize",
     tokenEndpoint: "/token",
-    clientRegistrationEndpoint: "/register",
+    // Each registration, and each /authorize request from a registered client,
+    // writes to KV with no sign-in. Closed, strangers cannot use up the daily
+    // write quota that token refreshes need.
+    ...(isClientRegistrationOpen(env.ALLOW_CLIENT_REGISTRATION) ? { clientRegistrationEndpoint: "/register" } : {}),
     clientRegistrationCallback: checkClientRegistration,
     resolveExternalToken: ({ token, env }) => resolveStaticToken(token, env, resource),
     resourceMetadata: { resource, authorization_servers: [url.origin], resource_name: SERVER_NAME },
@@ -195,6 +205,15 @@ export async function handleRequest(
   if (!env.OAUTH_KV) {
     console.error("OAUTH_KV binding is not configured; refusing request");
     return json({ error: "Server is not configured: OAUTH_KV binding is missing" }, 503);
+  }
+
+  // The MCP endpoint applies its own, larger cap after checking the token.
+  if (url.pathname !== mcpPath) {
+    const capped = await capBody(request, MAX_OAUTH_BODY_SIZE);
+    if (!capped) {
+      return json({ error: "invalid_request", error_description: `Request body must not exceed ${MAX_OAUTH_BODY_SIZE} bytes` }, 413);
+    }
+    request = capped;
   }
 
   try {
