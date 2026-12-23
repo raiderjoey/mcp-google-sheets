@@ -1,0 +1,35 @@
+#!/bin/bash
+# Every check this repo has, in one place: CI's test job and run-dod.sh
+# (through .claude/dod.json) both run this script, so a green run here is a
+# green run there. Runs every check even after one fails, then exits 1 if any
+# failed. Run from anywhere: it works from the repo root.
+#
+# Credential-free only. Not run here: the live Google integration tests
+# (npm run test:integration, CI's google-integration workflow; owner-run).
+# RUN_GOOGLE_INTEGRATION is unset so a shell that has it set can't turn
+# them on. The full-history secret scan is CI's separate "secret scan" job;
+# pushes are scanned by .githooks/pre-push.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+unset RUN_GOOGLE_INTEGRATION
+
+failed=()
+check() { # <name> <command...>
+  local name=$1; shift
+  printf '\n== %s\n' "$name"
+  if "$@"; then
+    printf -- '-- %s: pass\n' "$name"
+  else
+    printf -- '-- %s: FAIL\n' "$name"
+    failed+=("$name")
+  fi
+}
+
+check "typecheck" npm run --silent typecheck
+check "tests"     npm test --silent
+
+if [ ${#failed[@]} -gt 0 ]; then
+  printf '\ncheck-all: %d failed: %s\n' "${#failed[@]}" "$(IFS=,; echo "${failed[*]}")"
+  exit 1
+fi
+printf '\ncheck-all: all passed\n'
