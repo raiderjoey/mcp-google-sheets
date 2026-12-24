@@ -164,7 +164,7 @@ New OAuth clients can register only while registration is open. It is closed by 
     npx wrangler secret delete ALLOW_CLIENT_REGISTRATION
     ```
 
-Both commands take effect without a deploy. Connected clients keep working while registration is closed, and their registration renews itself while they are in use. If a connector later fails to reconnect with a registration error, repeat these steps.
+Both commands take effect without a deploy. Connected clients keep working while registration is closed, as long as they refresh their token at least once every 90 days; each refresh restarts the 90 days and keeps the registration alive. A client that goes unused for longer has to sign in again. If it registers itself again when it does (some clients do), or if you remove and re-add it, repeat these steps.
 
 ### Client setup
 
@@ -401,9 +401,9 @@ To gate deploys on the live Google tests, set the repository variable `RUN_LIVE_
 *   The endpoint fails closed: a static token with no `MCP_AUTH_TOKEN` configured answers `503`, and a missing or wrong token answers `401` with a `WWW-Authenticate` challenge pointing at `/.well-known/oauth-protected-resource/mcp`. Static-token comparison is constant-time.
 *   OAuth clients can register only while `ALLOW_CLIENT_REGISTRATION` is `true`, and only with claude.ai's callback or a loopback redirect URI, and nobody but `ALLOWED_EMAIL` (with a Google-verified address) can finish `/authorize`. The consent page names the client and the redirect host, cannot be framed, and is bound to the browser with a single-use handle and `__Host-` cookie.
 *   The consent page is the only defence against someone who starts a connector flow in *their* claude.ai account and sends you the `/authorize` link: if you click Allow and sign in, their connector gets access. Only approve a page you opened yourself by clicking Connect.
-*   `/register` (while open), and `/authorize` for a registered client, write to KV without authentication. The KV free tier allows 1,000 writes a day, and token refreshes need some of them, so keep registration closed. Clients registered by others while it was open stay valid for 90 days: list them with `npx wrangler kv key list --binding OAUTH_KV --prefix client: --remote`, and delete any you do not recognise.
+*   `/register` (while open), and `/authorize` for a registered client, write to KV without authentication. The KV free tier allows 1,000 writes a day, and token refreshes need some of them, so keep registration closed. Clients registered by others while it was open stay valid for 180 days: list them with `npx wrangler kv key list --binding OAUTH_KV --prefix client: --remote`, and delete any you do not recognise.
 *   Request bodies are capped at 1 MiB on the MCP endpoint (after the token check) and 16 KiB everywhere else.
-*   Whoever completes `/authorize` gets edit access to everything shared with the service account. To revoke OAuth access, delete the grant's keys from the `OAUTH_KV` namespace, or rotate by emptying the namespace.
+*   Whoever completes `/authorize` gets edit access to everything shared with the service account, for as long as their client keeps refreshing its token (it expires after 90 days without a refresh). To revoke OAuth access, delete the grant's keys from the `OAUTH_KV` namespace, or rotate by emptying the namespace.
 *   The service account can only reach files explicitly shared with it. Share single folders rather than your whole Drive.
 *   The health check at `/` needs no token and reveals only the server name and version. CORS preflight (`OPTIONS`) requests are also answered without a token, since they carry no credentials and return no data; this is what lets browser-hosted MCP clients connect.
 *   For extra protection put the Worker behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) or restrict it to a custom domain with `MCP_ALLOWED_HOSTNAMES`.

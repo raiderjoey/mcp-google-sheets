@@ -1,6 +1,6 @@
 import { createExecutionContext, env as bindings, waitOnExecutionContext } from "cloudflare:test";
 import { getOAuthApi } from "@cloudflare/workers-oauth-provider";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import { handleRequest, oauthOptions } from "../src/index";
 import { isAllowedRedirectUri } from "../src/oauth";
@@ -293,6 +293,67 @@ describe("client registration closed (the default)", () => {
       expect(response.status).toBe(200);
     } finally {
       baseEnv = openEnv;
+    }
+  });
+});
+
+describe("sign-in lifetime", () => {
+  const DAY = 24 * 60 * 60;
+  // Only Date is faked: the provider checks the expiry stored in the grant, and
+  // KV's own clock keeps running in real time.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const advanceDays = (days: number) => vi.setSystemTime(Date.now() + days * DAY * 1000);
+
+  async function signIn() {
+    const client = (await (await register([CLAUDE_CALLBACK])).json()) as { client_id: string };
+    const { verifier, challenge } = await pkce();
+    const { callback } = await authorizeAs({ email: OWNER }, client.client_id, challenge);
+    const code = new URL(callback.headers.get("location")!).searchParams.get("code")!;
+    let refreshToken = "";
+    const token = async (params: Record<string, string>) => {
+      const response = await run(
+        new Request(`${ORIGIN}/token`, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ client_id: client.client_id, ...params }).toString(),
+        }),
+      );
+      const body = (await response.json()) as { refresh_token?: string; error?: string };
+      if (body.refresh_token) refreshToken = body.refresh_token;
+      return { status: response.status, error: body.error };
+    };
+    expect((await token({ grant_type: "authorization_code", code, redirect_uri: CLAUDE_CALLBACK, code_verifier: verifier })).status).toBe(200);
+    return { clientId: client.client_id, refresh: () => token({ grant_type: "refresh_token", refresh_token: refreshToken }) };
+  }
+
+  it("restarts the 90 days at every refresh", async () => {
+    const { refresh } = await signIn();
+    for (let i = 0; i < 3; i++) {
+      advanceDays(89);
+      expect(await refresh()).toEqual({ status: 200, error: undefined });
+    }
+  });
+
+  it("expires after 90 days without a refresh", async () => {
+    const { refresh } = await signIn();
+    advanceDays(20);
+    expect((await refresh()).status).toBe(200);
+    advanceDays(91);
+    expect(await refresh()).toEqual({ status: 400, error: "invalid_grant" });
+  });
+
+  it("keeps the client registered at least as long as the sign-in it just refreshed", async () => {
+    const { clientId, refresh } = await signIn();
+    for (const days of [44, 44, 44]) {
+      advanceDays(days);
+      expect((await refresh()).status).toBe(200);
+      const record = await baseEnv.OAUTH_KV!.get<{ registrationExpiresAt: number }>(`client:${clientId}`, "json");
+      expect(record!.registrationExpiresAt - Date.now() / 1000).toBeGreaterThanOrEqual(90 * DAY - 1);
     }
   });
 });
