@@ -47,7 +47,8 @@ Request flow, one Worker request at a time:
    tokens on `MCP_PATH`, and sends tokens it did not issue to `resolveStaticToken`, which
    compares against `MCP_AUTH_TOKEN` (SHA-256 then `timingSafeEqual`) and throws
    `ConfigurationError` (answered 503) when it is unset. The 401 challenge with
-   `resource_metadata` comes from the provider. `serveMcp` then fails closed with 503 on a
+   `resource_metadata` comes from the provider. A sign-in expires 90 days after its last
+   refresh, and a client registration lasts twice that so it never expires first. `serveMcp` then fails closed with 503 on a
    missing service-account secret and creates the stateless `createMcpHandler`
    (`agents/mcp/server`) handler per request, because the factory needs `env`; the
    `McpServer` is built once per request, inside the factory.

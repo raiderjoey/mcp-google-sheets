@@ -33,6 +33,13 @@ const MAX_REQUEST_BODY_SIZE = 1024 * 1024;
  */
 const MAX_OAUTH_BODY_SIZE = 16 * 1024;
 
+/**
+ * How long an OAuth sign-in lasts without a token refresh; each refresh
+ * restarts it. When a sign-in expires, some clients register again through
+ * /register, which is normally closed.
+ */
+const SIGN_IN_IDLE_TTL = 90 * 24 * 60 * 60;
+
 /** Token providers are cached per isolate so access tokens are reused across requests. */
 const providerCache = new Map<string, ServiceAccountTokenProvider>();
 
@@ -176,6 +183,11 @@ export function oauthOptions(env: Env, url: URL, options: RuntimeOptions): OAuth
     },
     authorizeEndpoint: "/authorize",
     tokenEndpoint: "/token",
+    refreshTokenTTL: SIGN_IN_IDLE_TTL,
+    refreshTokenIdleTTL: SIGN_IN_IDLE_TTL,
+    // The provider renews a registration only once half its lifetime is gone.
+    // Twice the sign-in lifetime means the client never expires first.
+    clientRegistrationTTL: 2 * SIGN_IN_IDLE_TTL,
     // Each registration, and each /authorize request from a registered client,
     // writes to KV with no sign-in. Closed, strangers cannot use up the daily
     // write quota that token refreshes need.
