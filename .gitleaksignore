@@ -4,3 +4,10 @@
 c71fc4a0e24f97e229d61c28e0f53207760750b4:test/auth.test.ts:private-key:6
 760fcc3ddbeb495927865205c96ab689f381f577:README.md:generic-api-key:221
 760fcc3ddbeb495927865205c96ab689f381f577:README.md:generic-api-key:328
+
+# Personal-data rules (2026-12-25): old files from the upstream project, no longer in the tree
+# (uv.lock hashes, the upstream author address in pyproject.toml).
+2e2d2a496fb906694550150dcde7a119b90daac6:pyproject.toml:email-address:15
+01ebcd200a2bb9c925bb5abb49a208e3b24e82e6:pyproject.toml:email-address:15
+5621c08851e6374383d2bf02e38ee85a1fe2df47:uv.lock:card-number:433
+01ebcd200a2bb9c925bb5abb49a208e3b24e82e6:uv.lock:card-number:281
