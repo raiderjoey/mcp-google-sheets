@@ -1,0 +1,95 @@
+# gitleaks rules for a repo on GitHub: the default secret rules plus the
+# personal-data patterns that need no private value to write. Copy to the repo
+# root as .gitleaks.toml, then tune it on that repo's history (rollout step R):
+# add allowlists for its own fixtures, not wider patterns.
+#
+# Names, hostnames and the owner's addresses can't be written here without
+# publishing them; the pre-push hook checks those from ~/.config/private-words.
+#
+# Not pattern-scanned, through gitleaks' default allowlist: this file itself
+# (any path containing gitleaks.toml), lock files, vendored folders, images.
+# So an allowlist here holds placeholders or shapes, never a real value.
+#
+# Placeholders that pass: the documentation IP ranges (192.0.2.x,
+# 198.51.100.x, 203.0.113.x), *.example / *.invalid / *.test addresses,
+# 555-01xx phone numbers, the well-known test card numbers.
+#
+# Master copy and tests: ~/Development/github/templates/repo/
+# Spec: ~/Development/claude/docs/specs/2026-12-24-private-values-off-github.md
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "private-ipv4"
+description = "Internal IPv4 address (10/8, 172.16/12, 192.168/16)"
+regex = '''\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b'''
+tags = ["pii", "network"]
+
+[[rules]]
+id = "email-address"
+description = "Email address"
+regex = '''\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b'''
+tags = ["pii"]
+
+    [[rules.allowlists]]
+    description = "Placeholders, and addresses that belong to services, not people"
+    regexTarget = "match"
+    regexes = [
+      '''(?i)@(?:[a-z0-9-]+\.)*(?:example|invalid|test|localhost)$''',
+      '''(?i)@example\.(?:com|org|net)$''',
+      '''(?i)^noreply@anthropic\.com$''',
+      '''(?i)^support@github\.com$''',
+      '''(?i)^git@github\.com$''',
+      '''(?i)@users\.noreply\.github\.com$''',
+      '''(?i)\.iam\.gserviceaccount\.com$''',
+    ]
+
+[[rules]]
+id = "us-phone"
+description = "US phone number"
+regex = '''(?:\([2-9]\d{2}\)\s?|\b[2-9]\d{2}[-. ])\d{3}[-. ]\d{4}\b'''
+tags = ["pii"]
+
+    [[rules.allowlists]]
+    description = "555-0100 to 555-0199 are reserved for fiction"
+    regexTarget = "match"
+    regexes = ['''555[-. ]01\d\d$''']
+
+[[rules]]
+id = "street-address"
+description = "US street address"
+# An optional direction (N, SE), then up to three name words: Maple,
+# McKinley, or a numbered street (5th).
+regex = '''\b\d{1,5}\s+(?:[NSEW]{1,2}\.?\s+)?(?:(?:[A-Z][A-Za-z]+|\d+(?:st|nd|rd|th))\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Lane|Ln|Drive|Dr|Court|Ct|Boulevard|Blvd|Way|Place|Pl|Terrace|Ter|Circle|Cir|Parkway|Pkwy)\b'''
+tags = ["pii"]
+
+[[rules]]
+id = "card-number"
+description = "Payment card number"
+# Not next to a digit, a point or a hyphen: the digits after a decimal point
+# (0.4166...) and the middle of a UUID are not a card.
+# RE2 has no lookbehind, so the number is group 1.
+regex = '''(?:^|[^\d.-])((?:(?:4\d{3}|5[1-5]\d{2}|6011)(?:[- ]?\d{4}){3}|3[47]\d{2}[- ]?\d{6}[- ]?\d{5}))(?:[^\d-]|$)'''
+secretGroup = 1
+tags = ["pii", "finance"]
+
+    [[rules.allowlists]]
+    description = "Well-known test card numbers"
+    regexTarget = "secret"
+    regexes = [
+      '''^4242[- ]?4242[- ]?4242[- ]?4242$''',
+      '''^4111[- ]?1111[- ]?1111[- ]?1111$''',
+      '''^5555[- ]?5555[- ]?5555[- ]?4444$''',
+    ]
+
+[[rules]]
+id = "us-ssn"
+description = "US social security number"
+regex = '''\b\d{3}-\d{2}-\d{4}\b'''
+tags = ["pii"]
+
+    [[rules.allowlists]]
+    description = "Numbers never issued"
+    regexTarget = "match"
+    regexes = ['''^(?:000|666|9\d\d)-''', '''^\d{3}-00-''', '''-0000$''']

@@ -13,6 +13,20 @@
 #   2. runs gitleaks over the raw patches (every file as text; colour,
 #      textconv and external diff drivers off, root commits included), over
 #      the commit messages, and over the messages of annotated tags.
+#   3. refuses private words: each line of ~/.config/private-words (names,
+#      hosts, emails; # comments) found as a whole word (only letters join
+#      words, so word_x, WORD_IP and word2 count; camelCase is missed),
+#      case insensitive, in
+#      the ref's name, a commit's added lines, its added or changed file
+#      names, its message, or an annotated tag's message. ~/.config/private-words.allow lists the
+#      places a word may stay: <word><TAB><repo folder>:<path glob>, for file
+#      contents and names only, never messages (in the glob, * also crosses
+#      /). Lines starting # are comments; a # after a word is part of it.
+#      Spaces, tabs and line breaks between a phrase's words don't matter in
+#      messages; in files, a phrase split across lines is missed. Words are
+#      ASCII case-folded. No list: a warning, no check
+#      (a cloud session or a fresh machine has none); a list that can't be
+#      read refuses.
 # Refs that are not commits (a tag on a blob) are refused: they cannot be
 # scanned.
 #
@@ -25,19 +39,27 @@
 # holds .githooks/rules-from-main (a public repo), they come from the
 # remote's main instead: a rules change counts only after the owner merges it.
 #
-# The report shows rule, file, line and commit only; never the matched text.
+# The report shows rule, file, line and commit only; never the matched text
+# (a private word is named by its line in the list; a file name that holds
+# one is shown, as that is where it is).
 # Fails closed: gitleaks missing or failing, or any check that cannot run,
 # refuses the push.
 #
-# Known gap: only commits' own changes are checked; a change made inside a
-# merge commit (conflict resolution) is not.
+# Known gaps: only commits' own changes are checked; a change made inside a
+# merge commit (conflict resolution) is not. Author, committer and tagger
+# lines are not checked for private words. Encoded forms (UTF-16, %40) pass.
+# The list is found through $HOME.
 #
 # Spec: ~/Development/claude/docs/specs/2026-12-21-secret-and-pii-scanning.md
+# and 2026-12-24-private-values-off-github.md (private words).
 
 refuse() { echo "push refused: $*" >&2; exit 1; }
 
 # Rules must not come from the environment of whoever pushes.
 unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
+# A replace ref would make every check here read a stand-in commit while git
+# push sends the real one.
+GIT_NO_REPLACE_OBJECTS=1; export GIT_NO_REPLACE_OBJECTS
 
 here=$(cd "$(dirname "$0")" && pwd) || refuse "cannot find the hook's folder"
 root=$(git rev-parse --show-toplevel) || refuse "not in a git work tree"
@@ -97,6 +119,136 @@ Install 8.30.1 (the version CI uses): see ~/Development/github/README.md, or
     ( cd "$tmp/src" && exec gitleaks "$@" --config "$tmp/rules.toml" --gitleaks-ignore-path "$tmp/ignore" \
       --ignore-gitleaks-allow --redact --no-banner --exit-code 1 \
       --report-format template --report-template "$tmp/report.tmpl" --report-path - ) >&2
+  }
+
+  # awk program: read the list (and, for files, the allowances of this repo),
+  # then report each private word in the input, by its line in the list.
+  # mode: patch (added lines of a diff), names (file paths), text (a message).
+  words_awk='
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+# Only letters join a word: _, digits and punctuation end it (zorblax_host).
+function isw(c) { return c != "" && c ~ /[a-z]/ }
+function has(s, w,   p, off, b, a) {
+  off = 0
+  while ((p = index(substr(s, off + 1), w)) > 0) {
+    p += off; b = (p > 1) ? substr(s, p - 1, 1) : ""; a = substr(s, p + length(w), 1)
+    if (!isw(b) && !isw(a)) return 1
+    off = p
+  }
+  return 0
+}
+function glob_re(g,   i, c, r) {
+  r = "^"
+  for (i = 1; i <= length(g); i++) {
+    c = substr(g, i, 1)
+    if (c == "*") r = r ".*"
+    else if (c == "?") r = r "."
+    else if (c ~ /[A-Za-z0-9_\/-]/) r = r c
+    else if (c == "\\" || c == "^") r = r "\\" c
+    else r = r "[" c "]"
+  }
+  return r "$"
+}
+function allowed(i, f,   k) {
+  for (k = 1; k <= na; k++) if (aw[k] == w[i] && f ~ ar[k]) return 1
+  return 0
+}
+function norm(s) { s = tolower(s); gsub(/\302\240/, " ", s); gsub(/[ \t\r\f\v]+/, " ", s); return s }
+function check(s, f, where,   i) {
+  s = norm(s)
+  for (i = 1; i <= n; i++)
+    if (has(s, w[i]) && !(f != "" && allowed(i, f)))
+      printf "  private word (line %d of the list) in %s (commit %.12s)\n", wl[i], where, commit
+}
+BEGIN {
+  n = 0; ln = 0
+  while ((r = (getline l < list)) > 0) {
+    ln++; if (ln == 1) sub(/^\357\273\277/, "", l); l = trim(norm(l))
+    if (l == "" || substr(l, 1, 1) == "#") continue
+    n++; w[n] = l; wl[n] = ln
+  }
+  if (r < 0) exit 2
+  if (mode == "count") { print n; exit 0 }
+  na = 0
+  if (allowfile != "") {
+    al = 0
+    while ((r = (getline l < allowfile)) > 0) {
+      if (++al == 1) sub(/^\357\273\277/, "", l); l = trim(l)
+      if (l == "" || substr(l, 1, 1) == "#") continue
+      t = index(l, "\t"); if (t == 0) continue
+      spec = trim(substr(l, t + 1)); c = index(spec, ":")
+      if (c == 0 || substr(spec, 1, c - 1) != repo) continue
+      na++; aw[na] = trim(norm(substr(l, 1, t - 1))); ar[na] = glob_re(substr(spec, c + 1))
+    }
+    if (r < 0) exit 2
+  }
+  hunk = 0
+}
+# A message is checked as one line, so a phrase wrapped across lines is found.
+mode == "text"  { text = text " " $0; next }
+END { if (mode == "text") check(text, "", where) }
+mode == "names" { check($0, $0, "the name of " $0); next }
+/^diff --git / { hunk = 0; file = ""; next }
+!hunk && /^\+\+\+ / { file = substr($0, 5); sub(/^b\//, "", file); next }
+/^@@ / { hunk = 1; split($0, h, " "); nl = substr(h[3], 2); sub(/,.*/, "", nl); nl += 0; next }
+hunk && /^\+/ { check(substr($0, 2), file, file ":" nl); nl++; next }
+hunk && /^ / { nl++; next }
+'
+
+  # Private words: names, hosts and emails that can't be written as gitleaks
+  # patterns without publishing them, so they live in a list outside every repo.
+  words=$HOME/.config/private-words
+  allow=$HOME/.config/private-words.allow
+  # A link to nowhere, or a ~/.config that can't be searched, counts as a list
+  # that can't be read, not as no list.
+  if [ -d "$HOME/.config" ] && [ ! -x "$HOME/.config" ]; then
+    refuse "cannot search $HOME/.config for the private-words list"
+  fi
+  if [ -e "$words" ] || [ -L "$words" ]; then
+    [ -r "$words" ] || refuse "cannot read $words"
+    [ ! -e "$allow" ] || [ -r "$allow" ] || refuse "cannot read $allow"
+    words_on=1
+    # The repo's folder name, also from a worktree: the parent of the shared .git.
+    common=$(git rev-parse --path-format=absolute --git-common-dir) || refuse "cannot find the git folder"
+    repo_name=$(basename "$(dirname "$common")") || refuse "cannot name the repo"
+    nwords=$(LC_ALL=C awk -v list="$words" -v mode=count "$words_awk" </dev/null) \
+      || refuse "cannot read the words in $words"
+    [ "$nwords" -gt 0 ] 2>/dev/null \
+      || echo "warning: $words has no words, so the private-words check finds nothing." >&2
+  else
+    echo "warning: no $words, so the private-words check (names, hosts, emails) is skipped." >&2
+    words_on=0
+  fi
+
+  # Private words in the ref's name ($2), in each commit's added lines, file
+  # names and message, and in the tag messages gathered in $tmp/tagmsgs.
+  # Fails if any is found or a step fails.
+  check_words() {
+    : > "$tmp/words.out" || return 1
+    allow_arg=""; [ -e "$allow" ] && allow_arg=$allow
+    printf '%s\n' "$2" | LC_ALL=C awk -v list="$words" -v allowfile="" -v repo="$repo_name" -v commit="-" \
+      -v mode=text -v where="the name $2" "$words_awk" >> "$tmp/words.out" || return 1
+    # shellcheck disable=SC2086  # range is sha words, split on purpose
+    git rev-list $1 > "$tmp/commits" || return 1
+    while read -r c; do
+      git cat-file commit "$c" > "$tmp/raw" || return 1
+      sed '1,/^$/d' "$tmp/raw" > "$tmp/msg" || return 1
+      git -c core.quotePath=false diff-tree -r --root --no-commit-id --name-only --no-renames \
+        --diff-filter=d "$c" > "$tmp/names" || return 1
+      git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff-tree -p --root --text --no-color --no-textconv --no-ext-diff \
+        --no-renames --src-prefix=a/ --dst-prefix=b/ "$c" > "$tmp/patch" || return 1
+      for m in text:msg names:names patch:patch; do
+        LC_ALL=C awk -v list="$words" -v allowfile="$allow_arg" -v repo="$repo_name" -v commit="$c" \
+          -v mode="${m%%:*}" -v where="the message" "$words_awk" "$tmp/${m#*:}" >> "$tmp/words.out" || return 1
+      done
+    done < "$tmp/commits"
+    if [ -s "$tmp/tagmsgs" ]; then
+      LC_ALL=C awk -v list="$words" -v allowfile="" -v repo="$repo_name" -v commit="tag" \
+        -v mode=text -v where="a tag message" "$words_awk" "$tmp/tagmsgs" >> "$tmp/words.out" || return 1
+    fi
+    [ -s "$tmp/words.out" ] || return 0
+    cat "$tmp/words.out" >&2
+    return 1
   }
 
   printf '%s\n' "$refs" | {
@@ -161,12 +313,22 @@ Install 8.30.1 (the version CI uses): see ~/Development/github/README.md, or
       git log --format='%B' $range > "$tmp/messages" \
         && scan stdin < "$tmp/messages" || found=1
       # Annotated tag messages (a tag on a tag on a commit included).
-      obj=$lsha; : > "$tmp/tags"
+      # $tmp/tagmsgs: the messages alone (no tagger line), for the private words.
+      obj=$lsha; : > "$tmp/tags"; : > "$tmp/tagmsgs"
       while [ "$(git cat-file -t "$obj" 2>/dev/null)" = tag ]; do
-        git cat-file -p "$obj" >> "$tmp/tags" || { found=1; break; }
-        obj=$(git cat-file -p "$obj" | sed -n '1s/^object //p')
+        git cat-file -p "$obj" > "$tmp/tag1" || { found=1; break; }
+        cat "$tmp/tag1" >> "$tmp/tags" && sed '1,/^$/d' "$tmp/tag1" >> "$tmp/tagmsgs" || { found=1; break; }
+        obj=$(sed -n '1s/^object //p' "$tmp/tag1")
       done
       if [ -s "$tmp/tags" ]; then scan stdin < "$tmp/tags" || found=1; fi
+
+      if [ "$words_on" = 1 ] && ! check_words "$range" "$rref"; then
+        echo "push refused ($rref): private words (names, hosts, emails) from $words are in the" >&2
+        echo "commits or messages being pushed (listed above by line of the list, words never shown)," >&2
+        echo "or the check could not run. Take them out of those commits (rewrite the branch), or, where" >&2
+        echo "a word must stay, add the place to $allow." >&2
+        status=1
+      fi
 
       if [ "$found" = 1 ]; then
         echo "push refused ($rref): gitleaks found a secret or personal data in the commits or messages being pushed" >&2

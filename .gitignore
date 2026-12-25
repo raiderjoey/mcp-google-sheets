@@ -11,3 +11,6 @@ dist/
 **/service_account.json
 .codex/github-todos/
 worker-configuration.d.ts
+
+# Local only: the vault path names a person (private values off GitHub).
+.claude/obsidian.json
